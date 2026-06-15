@@ -92,8 +92,8 @@ describe("assembleModels", () => {
     expect(models[0].input).toEqual(["text", "image"]);
   });
 
-  it("sets compat flags for non-Anthropic models (default family)", () => {
-    const models = assembleModels({ m: rawModel() }); // family defaults to "test"
+  it("sets compat flags for Ollama Cloud models", () => {
+    const models = assembleModels({ m: rawModel() });
     // assembleModels always emits an OpenAICompletionsCompat (see buildCompat);
     // the static type is a union over all APIs, so narrow it for the assertions.
     const compat = models[0].compat as OpenAICompletionsCompat | undefined;
@@ -111,13 +111,14 @@ describe("assembleModels", () => {
     expect(compat?.supportsUsageInStreaming).toBe(true);
     expect(compat?.supportsStrictMode).toBe(false);
 
-    // Non-Anthropic models: no cache_control markers, no long cache retention.
-    // cacheControlFormat is omitted entirely (not set to undefined).
+    // Ollama Cloud does not honor cache_control markers (#15758, #16714):
+    // they are silently accepted but produce no cache hits. Until Ollama Cloud
+    // surfaces cached_tokens, cacheControlFormat is omitted entirely.
     expect(compat?.cacheControlFormat).toBeUndefined();
     expect(compat?.supportsLongCacheRetention).toBe(false);
 
-    // Ollama Cloud is a provider aggregator: session affinity headers let
-    // the cloud route requests to the same backend for KV-cache reuse.
+    // Ollama Cloud is a provider aggregator: session affinity headers let the
+    // cloud route requests to the same backend for KV-cache reuse.
     expect(compat?.sendSessionAffinityHeaders).toBe(true);
 
     // Standard OpenAI-compatible defaults:
@@ -128,23 +129,6 @@ describe("assembleModels", () => {
     expect(compat?.zaiToolStream).toBe(false);
     expect(compat?.openRouterRouting).toEqual({});
     expect(compat?.vercelGatewayRouting).toEqual({});
-  });
-
-  it("sets Anthropic cache flags for claude-family models", () => {
-    const models = assembleModels({
-      "claude-4-sonnet": rawModel({ details: { family: "claude" } }),
-    });
-    const compat = models[0].compat;
-
-    // Claude-backed models benefit from Anthropic-style cache_control markers
-    // when Ollama Cloud eventually honors them. However, long cache retention
-    // is disabled for all models until Ollama Cloud reports cache statistics
-    // (#15758, #16714).
-    expect(compat?.cacheControlFormat).toBe("anthropic");
-    expect(compat?.supportsLongCacheRetention).toBe(false);
-
-    // Session affinity is still enabled for all Ollama Cloud models.
-    expect(compat?.sendSessionAffinityHeaders).toBe(true);
   });
 
   it("zeros cost for models with no models.dev pricing mapping", () => {
@@ -270,11 +254,12 @@ describe("GENERATED_MODELS", () => {
     expect(GENERATED_MODELS.length).toBeGreaterThan(0);
   });
 
-  it("ships the compat shape from buildCompat for non-Anthropic models", () => {
+  it("ships the compat shape from buildCompat for all shipped models", () => {
     // The baked-in list must match assembleModels output so cold-start
     // users get the same compat contract as native refreshModels users.
-    // All shipped models are non-claude family, so they should have
-    // session affinity enabled but no Anthropic cache flags.
+    // All shipped models have session affinity enabled, no cacheControlFormat
+    // (Ollama Cloud doesn't honor cache_control markers — #15758, #16714),
+    // and supportsLongCacheRetention disabled.
     for (const m of GENERATED_MODELS) {
       expect(m.compat).toMatchObject({
         supportsDeveloperRole: false,
@@ -294,8 +279,10 @@ describe("GENERATED_MODELS", () => {
         openRouterRouting: {},
         vercelGatewayRouting: {},
       });
-      // Non-Anthropic models should NOT have cacheControlFormat set.
-      expect(m.compat?.cacheControlFormat).toBeUndefined();
+      // Ollama Cloud doesn't honor cache_control (#15758, #16714).
+      // Narrow the compat union so cacheControlFormat is accessible.
+      const compat = m.compat as OpenAICompletionsCompat | undefined;
+      expect(compat?.cacheControlFormat).toBeUndefined();
     }
   });
 });

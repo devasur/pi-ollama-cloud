@@ -70,15 +70,6 @@ interface OllamaShowResponse {
 // --- Assembly: raw API data -> ProviderModelConfig[] ---
 
 /**
- * Model families that benefit from Anthropic-style cache_control markers
- * when routed through cloud aggregators. Ollama Cloud proxies these
- * models to their native APIs which support prompt caching.
- *
- * These prefixes match the `details.family` field from /api/show.
- */
-const ANTHROPIC_CACHE_FAMILIES = new Set(["claude"]);
-
-/**
  * Build a per-model OpenAICompletionsCompat for an Ollama Cloud model.
  *
  * Ollama Cloud is a provider aggregator — it routes requests to many
@@ -90,17 +81,19 @@ const ANTHROPIC_CACHE_FAMILIES = new Set(["claude"]);
  *  - Session affinity: the cloud routes requests across backends;
  *    sending session_id / x-session-affinity headers lets it pin a
  *    conversation to the same backend for KV-cache reuse across turns.
- *  - Prompt caching: backends that support Anthropic-style
- *    cache_control markers benefit from them; the cloud passes them
- *    through to the underlying provider.
+ *  - Prompt caching: Ollama Cloud has backend KV caching (#15758) but
+ *    does not surface cache statistics or honor cache_control markers
+ *    in the OpenAI-compatible API (#16714). Other provider aggregators
+ *    (e.g. OpenCode Zen) do honor cache_control and report cached_tokens;
+ *    Ollama Cloud silently accepts the markers with no effect. Until
+ *    Ollama Cloud reports cached_tokens and honors cache breakpoints,
+ *    cacheControlFormat is omitted and supportsLongCacheRetention is false.
  *
  * Ollama API reference: https://docs.ollama.com/api/openai-compatibility
  * pi type definition:  https://github.com/earendil-works/pi/blob/b94482762321ed0b9f8f245be57c84d786a7105d/packages/ai/src/types.ts#L361-L400
  * pi compat resolution: https://docs.ollama.com/api/openai-compatibility
  */
-function buildCompat(family: string): ProviderModelConfig["compat"] {
-  const useAnthropicCache = ANTHROPIC_CACHE_FAMILIES.has(family);
-
+function buildCompat(): ProviderModelConfig["compat"] {
   return {
     // Ollama Cloud uses "system" role, not "developer"
     // (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsDeveloperRole).
@@ -136,12 +129,14 @@ function buildCompat(family: string): ProviderModelConfig["compat"] {
     // cloud route consecutive requests from the same conversation to the same
     // backend, enabling KV-cache reuse across turns (pi: types.ts#sendSessionAffinityHeaders).
     sendSessionAffinityHeaders: true,
-    // Models backed by Anthropic benefit from Anthropic-style cache_control
-    // markers; other backends ignore them. Omitting the key entirely (rather
-    // than setting it to undefined) keeps the compat object clean — pi's
-    // resolveCompat() uses ?? which treats missing and undefined identically.
+    // Ollama Cloud does not surface cache statistics in responses (#15758, #16714):
+    // cached_tokens is always absent, and no measurable latency improvement has been
+    // observed from cache_control markers. Other aggregators (OpenCode Zen) report
+    // 91% cache hit rates on the same DeepSeek backend. Until Ollama Cloud honors
+    // cache_control breakpoints and reports cached_tokens, omitting cacheControlFormat
+    // entirely is the correct stance — Pi's resolveCompat() uses ?? which treats
+    // missing and undefined identically.
     // (pi: types.ts#cacheControlFormat, pi: openai-completions.ts#getCompatCacheControl)
-    ...(useAnthropicCache ? { cacheControlFormat: "anthropic" as const } : {}),
     // Ollama Cloud does not surface cache statistics in responses (#15758, #16714):
     // cached_tokens is always absent, and no measurable latency improvement has been
     // observed from cache_control markers. Until Ollama Cloud reports cache hits
@@ -171,7 +166,7 @@ export function assembleModels(raw: Record<string, OllamaShowResponse>): Provide
       // No per-model limit exposed by the API (https://docs.ollama.com/api-reference/show-model-details,
       // https://github.com/ollama/ollama/issues/7222). 32768 matches most Ollama Cloud context windows.
       maxTokens: 32768,
-      compat: buildCompat(data.details?.family ?? ""),
+      compat: buildCompat(),
     }));
 }
 
