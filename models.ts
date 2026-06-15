@@ -70,47 +70,88 @@ interface OllamaShowResponse {
 // --- Assembly: raw API data -> ProviderModelConfig[] ---
 
 /**
- * Build an explicit OpenAICompletionsCompat for an Ollama Cloud model.
- * Every flag is set explicitly so the contract is visible to maintainers.
+ * Model families that benefit from Anthropic-style cache_control markers
+ * when routed through cloud aggregators. Ollama Cloud proxies these
+ * models to their native APIs which support prompt caching.
+ *
+ * These prefixes match the `details.family` field from /api/show.
+ */
+const ANTHROPIC_CACHE_FAMILIES = new Set(["claude"]);
+
+/**
+ * Build a per-model OpenAICompletionsCompat for an Ollama Cloud model.
+ *
+ * Ollama Cloud is a provider aggregator — it routes requests to many
+ * backends (DeepSeek, Mistral, Google, Anthropic, …) via a unified
+ * OpenAI-compatible endpoint. Per-model compat flags reflect each
+ * backend's capabilities rather than a local-Ollama baseline.
+ *
+ * Key differences from local Ollama:
+ *  - Session affinity: the cloud routes requests across backends;
+ *    sending session_id / x-session-affinity headers lets it pin a
+ *    conversation to the same backend for KV-cache reuse across turns.
+ *  - Prompt caching: backends that support Anthropic-style
+ *    cache_control markers benefit from them; the cloud passes them
+ *    through to the underlying provider.
  *
  * Ollama API reference: https://docs.ollama.com/api/openai-compatibility
- * pi type definition: https://github.com/earendil-works/pi/blob/b94482762321ed0b9f8f245be57c84d786a7105d/packages/ai/src/types.ts#L361-L400
- * pi compat resolution:  https://docs.ollama.com/api/openai-compatibility https://github.com/badlogic/pi-mono/blob/main/packages/ai/src/types.ts#L365-L425
+ * pi type definition:  https://github.com/earendil-works/pi/blob/b94482762321ed0b9f8f245be57c84d786a7105d/packages/ai/src/types.ts#L361-L400
+ * pi compat resolution: https://docs.ollama.com/api/openai-compatibility
  */
-function buildCompat(): ProviderModelConfig["compat"] {
+function buildCompat(family: string): ProviderModelConfig["compat"] {
+  const useAnthropicCache = ANTHROPIC_CACHE_FAMILIES.has(family);
+
   return {
-    // Ollama uses "system" role, not "developer" (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsDeveloperRole).
+    // Ollama Cloud uses "system" role, not "developer"
+    // (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsDeveloperRole).
     supportsDeveloperRole: false,
-    // reasoning_effort works (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsReasoningEffort, tested in think-experiment.md).
+    // reasoning_effort works
+    // (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsReasoningEffort).
     supportsReasoningEffort: true,
-    // "store" is not a supported field (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsStore).
+    // "store" is not a supported field
+    // (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsStore).
     supportsStore: false,
-    // Ollama lists "max_tokens", not "max_completion_tokens" (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#maxTokensField).
+    // Ollama Cloud lists "max_tokens", not "max_completion_tokens"
+    // (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#maxTokensField).
     maxTokensField: "max_tokens",
-    // stream_options.include_usage is supported (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsUsageInStreaming).
+    // stream_options.include_usage is supported
+    // (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsUsageInStreaming).
     supportsUsageInStreaming: true,
     // Default: tool results don't need a name field (pi: types.ts#requiresToolResultName).
     requiresToolResultName: false,
-    // Default: no assistant message required between tool result and user (pi: types.ts#requiresAssistantAfterToolResult).
+    // Default: no assistant message required between tool result and user
+    // (pi: types.ts#requiresAssistantAfterToolResult).
     requiresAssistantAfterToolResult: false,
-    // Ollama supports native thinking blocks (pi: types.ts#requiresThinkingAsText).
+    // Ollama Cloud supports native thinking blocks (pi: types.ts#requiresThinkingAsText).
     requiresThinkingAsText: false,
-    // DeepSeek-specific, not needed for Ollama (pi: types.ts#requiresReasoningContentOnAssistantMessages).
+    // DeepSeek-specific, not needed for Ollama Cloud
+    // (pi: types.ts#requiresReasoningContentOnAssistantMessages).
     requiresReasoningContentOnAssistantMessages: false,
-    // reasoning_effort format works (pi: types.ts#thinkingFormat, tested in think-experiment.md).
+    // reasoning_effort format works (pi: types.ts#thinkingFormat).
     thinkingFormat: "openai",
-    // Ollama does not support tool_choice, so strict mode is unavailable (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsStrictMode).
+    // Ollama Cloud does not support tool_choice, so strict mode is unavailable
+    // (ollama: docs.ollama.com/api/openai-compatibility, pi: types.ts#supportsStrictMode).
     supportsStrictMode: false,
-    // Anthropic cache_control not relevant; Ollama has implicit KV cache only (pi: types.ts#cacheControlFormat).
-    // Explicitly undefined: JSON.stringify drops undefined values, keeping
-    // models.generated.ts structurally consistent with assembleModels() runtime output.
-    // Session affinity headers not relevant for Ollama (pi: types.ts#sendSessionAffinityHeaders).
-    sendSessionAffinityHeaders: false,
-    // No explicit cache-retention API (pi: types.ts#supportsLongCacheRetention).
+    // Ollama Cloud is a provider aggregator: session affinity headers let the
+    // cloud route consecutive requests from the same conversation to the same
+    // backend, enabling KV-cache reuse across turns (pi: types.ts#sendSessionAffinityHeaders).
+    sendSessionAffinityHeaders: true,
+    // Models backed by Anthropic benefit from Anthropic-style cache_control
+    // markers; other backends ignore them. Omitting the key entirely (rather
+    // than setting it to undefined) keeps the compat object clean — pi's
+    // resolveCompat() uses ?? which treats missing and undefined identically.
+    // (pi: types.ts#cacheControlFormat, pi: openai-completions.ts#getCompatCacheControl)
+    ...(useAnthropicCache ? { cacheControlFormat: "anthropic" as const } : {}),
+    // Ollama Cloud does not surface cache statistics in responses (#15758, #16714):
+    // cached_tokens is always absent, and no measurable latency improvement has been
+    // observed from cache_control markers. Until Ollama Cloud reports cache hits
+    // and honors cache_control breakpoints, long cache retention (1-hour TTL) has
+    // no effect — setting it true would cause Pi to inject TTL markers that are
+    // silently ignored, with no way to verify they work.
+    // (pi: types.ts#supportsLongCacheRetention)
     supportsLongCacheRetention: false,
     // Not z.ai (pi: types.ts#zaiToolStream).
     zaiToolStream: false,
-    cacheControlFormat: undefined,
     openRouterRouting: {},
     vercelGatewayRouting: {},
   };
@@ -130,7 +171,7 @@ export function assembleModels(raw: Record<string, OllamaShowResponse>): Provide
       // No per-model limit exposed by the API (https://docs.ollama.com/api-reference/show-model-details,
       // https://github.com/ollama/ollama/issues/7222). 32768 matches most Ollama Cloud context windows.
       maxTokens: 32768,
-      compat: buildCompat(),
+      compat: buildCompat(data.details?.family ?? ""),
     }));
 }
 

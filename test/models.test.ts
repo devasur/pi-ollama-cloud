@@ -92,8 +92,8 @@ describe("assembleModels", () => {
     expect(models[0].input).toEqual(["text", "image"]);
   });
 
-  it("sets all compat flags explicitly on every model", () => {
-    const models = assembleModels({ m: rawModel() });
+  it("sets compat flags for non-Anthropic models (default family)", () => {
+    const models = assembleModels({ m: rawModel() }); // family defaults to "test"
     // assembleModels always emits an OpenAICompletionsCompat (see buildCompat);
     // the static type is a union over all APIs, so narrow it for the assertions.
     const compat = models[0].compat as OpenAICompletionsCompat | undefined;
@@ -104,26 +104,47 @@ describe("assembleModels", () => {
     expect(compat?.thinkingFormat).toBe("openai");
 
     // Verified against docs/openai.md:
-    // "store" is not listed, Ollama lists "max_tokens" not "max_completion_tokens",
+    // "store" is not listed, Ollama Cloud lists "max_tokens" not "max_completion_tokens",
     // stream_options.include_usage is supported, tool_choice is not supported.
     expect(compat?.supportsStore).toBe(false);
     expect(compat?.maxTokensField).toBe("max_tokens");
     expect(compat?.supportsUsageInStreaming).toBe(true);
     expect(compat?.supportsStrictMode).toBe(false);
 
-    // Verified against docs/anthropic.md: prompt caching is "Not supported".
+    // Non-Anthropic models: no cache_control markers, no long cache retention.
+    // cacheControlFormat is omitted entirely (not set to undefined).
     expect(compat?.cacheControlFormat).toBeUndefined();
+    expect(compat?.supportsLongCacheRetention).toBe(false);
+
+    // Ollama Cloud is a provider aggregator: session affinity headers let
+    // the cloud route requests to the same backend for KV-cache reuse.
+    expect(compat?.sendSessionAffinityHeaders).toBe(true);
 
     // Standard OpenAI-compatible defaults:
     expect(compat?.requiresToolResultName).toBe(false);
     expect(compat?.requiresAssistantAfterToolResult).toBe(false);
     expect(compat?.requiresThinkingAsText).toBe(false);
     expect(compat?.requiresReasoningContentOnAssistantMessages).toBe(false);
-    expect(compat?.sendSessionAffinityHeaders).toBe(false);
-    expect(compat?.supportsLongCacheRetention).toBe(false);
     expect(compat?.zaiToolStream).toBe(false);
     expect(compat?.openRouterRouting).toEqual({});
     expect(compat?.vercelGatewayRouting).toEqual({});
+  });
+
+  it("sets Anthropic cache flags for claude-family models", () => {
+    const models = assembleModels({
+      "claude-4-sonnet": rawModel({ details: { family: "claude" } }),
+    });
+    const compat = models[0].compat;
+
+    // Claude-backed models benefit from Anthropic-style cache_control markers
+    // when Ollama Cloud eventually honors them. However, long cache retention
+    // is disabled for all models until Ollama Cloud reports cache statistics
+    // (#15758, #16714).
+    expect(compat?.cacheControlFormat).toBe("anthropic");
+    expect(compat?.supportsLongCacheRetention).toBe(false);
+
+    // Session affinity is still enabled for all Ollama Cloud models.
+    expect(compat?.sendSessionAffinityHeaders).toBe(true);
   });
 
   it("zeros cost for models with no models.dev pricing mapping", () => {
@@ -249,9 +270,11 @@ describe("GENERATED_MODELS", () => {
     expect(GENERATED_MODELS.length).toBeGreaterThan(0);
   });
 
-  it("ships the full explicit compat shape from buildCompat", () => {
+  it("ships the compat shape from buildCompat for non-Anthropic models", () => {
     // The baked-in list must match assembleModels output so cold-start
     // users get the same compat contract as native refreshModels users.
+    // All shipped models are non-claude family, so they should have
+    // session affinity enabled but no Anthropic cache flags.
     for (const m of GENERATED_MODELS) {
       expect(m.compat).toMatchObject({
         supportsDeveloperRole: false,
@@ -265,12 +288,14 @@ describe("GENERATED_MODELS", () => {
         requiresReasoningContentOnAssistantMessages: false,
         thinkingFormat: "openai",
         supportsStrictMode: false,
-        sendSessionAffinityHeaders: false,
+        sendSessionAffinityHeaders: true,
         supportsLongCacheRetention: false,
         zaiToolStream: false,
         openRouterRouting: {},
         vercelGatewayRouting: {},
       });
+      // Non-Anthropic models should NOT have cacheControlFormat set.
+      expect(m.compat?.cacheControlFormat).toBeUndefined();
     }
   });
 });
